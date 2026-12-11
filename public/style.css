@@ -90,3 +90,5 @@ footer{color:var(--muted);text-align:center;font-size:12px;margin-top:40px}
   .detail .poster{max-width:200px}
   .top nav a:nth-child(2){display:none}
 }
+.top nav{align-items:center}
+@media(max-width:720px){.top nav a:first-child{display:none}}

@@ -25,7 +25,8 @@ const PUBLIC = path.join(ROOT, "public");
 const ASSETS = path.join(ROOT, "assets");
 const DATA_DIR = path.join(ROOT, "data");
 const SETTINGS_FILE = path.join(DATA_DIR, "settings.json");
-const REPO_CDN = "https://cdn.jsdelivr.net/gh/anikhasanjihad22/Rash-Plugin@main";
+// icon URLs in manifest.json that point at your repo are served from this server instead
+const REPO_CDNS = ["aneweb", "Rash-Plugin"].map((r) => `https://cdn.jsdelivr.net/gh/anikhasanjihad22/${r}@main`);
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -121,7 +122,8 @@ function origin(req) {
 }
 function sendJson(req, res, status, data) {
   // images in provider output that point at the repo CDN are served from this server instead
-  const body = JSON.stringify(data).split(REPO_CDN).join(origin(req));
+  let body = JSON.stringify(data);
+  for (const c of REPO_CDNS) body = body.split(c).join(origin(req));
   res.writeHead(status, {
     "Content-Type": MIME[".json"],
     "Access-Control-Allow-Origin": "*",
@@ -307,6 +309,155 @@ async function proxy(req, res, q) {
   Readable.fromWeb(up.body).on("error", () => res.destroy()).pipe(res);
 }
 
+
+/* ---------------- add plugins from another repo (popup) ---------------- */
+const MODULES = ["catalog", "posts", "meta", "stream", "episodes", "settings"];
+const REQUIRED = ["catalog", "posts", "meta", "stream"];
+
+function guardInstall(req) {
+  // Installed plugins run code on this computer, so only this computer's own browser may install.
+  const ra = req.socket.remoteAddress || "";
+  if (!/^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(ra)) {
+    throw httpError(403, "Adding plugins is only allowed from the computer running Rash Plugin.");
+  }
+  const o = req.headers.origin;
+  if (o) {
+    let ok = false;
+    try {
+      ok = new URL(o).host === req.headers.host;
+    } catch (_) {}
+    if (!ok) throw httpError(403, "Cross-site request blocked.");
+  }
+  if (!/application\/json/i.test(req.headers["content-type"] || "")) {
+    throw httpError(415, "JSON body required.");
+  }
+}
+async function fetchText(url, ms = 15000) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), ms);
+  try {
+    const r = await fetch(url, { signal: ac.signal, headers: { "User-Agent": commonHeaders["User-Agent"] } });
+    if (!r.ok) return { ok: false, status: r.status };
+    const text = await r.text();
+    if (text.length > 6e6) return { ok: false, status: 413 };
+    return { ok: true, text };
+  } catch (e) {
+    return { ok: false, status: 0, error: e.message };
+  } finally {
+    clearTimeout(t);
+  }
+}
+// Accepts: "username" (-> username/vega-providers), a GitHub repo URL, a manifest.json URL, or a base URL.
+function candidateBases(input) {
+  let s = String(input || "").trim().replace(/\.git$/i, "").replace(/\/+$/, "");
+  if (!s) throw httpError(400, "Enter a GitHub username, repo URL or manifest.json URL.");
+  if (/^[A-Za-z0-9-]+$/.test(s)) s = `https://github.com/${s}/vega-providers`;
+  if (!/^https?:\/\//i.test(s)) throw httpError(400, "That does not look like a URL.");
+  const gh = s.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)(?:\/tree\/([^/]+))?/i);
+  if (gh) {
+    const branches = [gh[3], "main", "master"].filter(Boolean);
+    return [...new Set(branches)].map((b) => `https://raw.githubusercontent.com/${gh[1]}/${gh[2]}/${b}`);
+  }
+  if (/manifest\.json$/i.test(s)) s = s.replace(/\/manifest\.json$/i, "");
+  return [s];
+}
+async function resolveRepo(input) {
+  const errors = [];
+  for (const base of candidateBases(input)) {
+    const r = await fetchText(base + "/manifest.json");
+    if (!r.ok) {
+      errors.push(`${base} (${r.status || r.error})`);
+      continue;
+    }
+    let list;
+    try {
+      list = JSON.parse(r.text);
+    } catch (_) {
+      errors.push(base + " (manifest.json is not valid JSON)");
+      continue;
+    }
+    if (!Array.isArray(list)) {
+      errors.push(base + " (manifest.json is not a list)");
+      continue;
+    }
+    return { base, list: list.filter((p) => p && /^[A-Za-z0-9_-]+$/.test(String(p.value))) };
+  }
+  throw httpError(404, "Could not find manifest.json. Tried: " + errors.join(", "));
+}
+function writeManifest(list) {
+  const f = path.join(ROOT, "manifest.json");
+  fs.writeFileSync(f + ".tmp", JSON.stringify(list, null, 2));
+  fs.renameSync(f + ".tmp", f);
+}
+async function repoPreview(input) {
+  const { base, list } = await resolveRepo(input);
+  const have = new Set(readManifest().map((p) => p.value));
+  return {
+    source: base,
+    plugins: list.map((p) => ({
+      value: p.value,
+      display_name: p.display_name || p.value,
+      version: p.version || "",
+      icon: p.icon || "",
+      disabled: !!p.disabled,
+      installed: have.has(p.value),
+    })),
+  };
+}
+async function repoInstall(input, values) {
+  const { base, list } = await resolveRepo(input);
+  const manifest = readManifest();
+  const results = [];
+  for (const entry of list) {
+    if (!values.includes(entry.value)) continue;
+    const id = entry.value;
+    if (manifest.some((p) => p.value === id)) {
+      results.push({ value: id, ok: false, message: "Already installed (name already used)." });
+      continue;
+    }
+    const files = {};
+    let failed = null;
+    for (const mod of MODULES) {
+      const r = await fetchText(`${base}/dist/${id}/${mod}.js`);
+      if (r.ok) {
+        try {
+          new (require("vm").Script)(r.text, { filename: `${id}/${mod}.js` }); // syntax check only, never executed here
+          files[mod] = r.text;
+        } catch (e) {
+          failed = `${mod}.js has a syntax error`;
+          break;
+        }
+      } else if (REQUIRED.includes(mod)) {
+        failed = `${mod}.js not found in the repo's dist folder (${r.status || r.error}). Run "npm run build" in that repo and push dist.`;
+        break;
+      }
+    }
+    if (failed) {
+      results.push({ value: id, ok: false, message: failed });
+      continue;
+    }
+    const dir = path.join(DIST, id);
+    fs.mkdirSync(dir, { recursive: true });
+    for (const [mod, code] of Object.entries(files)) fs.writeFileSync(path.join(dir, mod + ".js"), code);
+    manifest.push({ ...entry, hasSettings: !!files.settings || !!entry.hasSettings, installedFrom: base });
+    results.push({ value: id, ok: true, message: "Installed." });
+  }
+  if (results.some((r) => r.ok)) writeManifest(manifest);
+  return { results };
+}
+function uninstall(id) {
+  const manifest = readManifest();
+  const entry = manifest.find((p) => p.value === id);
+  if (!entry) throw httpError(404, "Plugin not found.");
+  if (!entry.installedFrom) throw httpError(400, "Built-in plugins cannot be removed here. Set disabled:true in manifest.json instead.");
+  writeManifest(manifest.filter((p) => p.value !== id));
+  fs.rmSync(path.join(DIST, id), { recursive: true, force: true });
+  moduleCache.clear();
+  delete settings[id];
+  saveSettings();
+  return { ok: true };
+}
+
 /* ---------------- router ---------------- */
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://x");
@@ -335,6 +486,24 @@ const server = http.createServer(async (req, res) => {
         200,
         readManifest().filter((x) => !x.disabled),
       );
+    }
+
+    if (p === "/api/repo/preview" && req.method === "POST") {
+      guardInstall(req);
+      const body = await readBody(req);
+      return sendJson(req, res, 200, await repoPreview(body.url));
+    }
+    if (p === "/api/repo/install" && req.method === "POST") {
+      guardInstall(req);
+      const body = await readBody(req);
+      const values = Array.isArray(body.values) ? body.values.map(String) : [];
+      if (!values.length) throw httpError(400, "Select at least one plugin.");
+      return sendJson(req, res, 200, await repoInstall(body.url, values));
+    }
+    if (p === "/api/repo/remove" && req.method === "POST") {
+      guardInstall(req);
+      const body = await readBody(req);
+      return sendJson(req, res, 200, uninstall(String(body.value || "")));
     }
 
     let m = p.match(/^\/api\/p\/([^/]+)\/(catalog|posts|meta|episodes|stream|settings)$/);

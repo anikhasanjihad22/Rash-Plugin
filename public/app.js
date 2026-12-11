@@ -115,6 +115,7 @@
           { class: "actions" },
           h("button", { class: "btn primary small", onclick: () => go("/p/" + p.value) }, "Open"),
           p.hasSettings ? h("button", { class: "btn small", onclick: () => openSettings(p) }, "Settings") : null,
+          p.installedFrom ? h("button", { class: "btn small", onclick: () => removePlugin(p) }, "Remove") : null,
         ),
       ),
     );
@@ -122,6 +123,7 @@
       h("h1", {}, "Your plugins"),
       h("p", { class: "sub" }, providers.length + " plugins installed. Open one to browse and play, or use Settings to connect your own server."),
       h("div", { class: "cards" }, cards),
+      h("div", { class: "center" }, h("button", { class: "btn primary", onclick: openAddPlugin }, "+ Add plugin")),
       h("footer", {}, "Rash Plugin - plugin repo URL: " + location.origin + "/manifest.json"),
     );
   }
@@ -511,6 +513,125 @@
       ),
     );
   }
+
+
+  /* ---------- add / remove plugins ---------- */
+  const post = (path, body) =>
+    api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+  function openAddPlugin() {
+    const input = h("input", {
+      type: "text",
+      placeholder: "GitHub username, repo URL or manifest.json URL",
+      autocomplete: "off",
+    });
+    const out = h("div", {});
+    const find = h("button", { class: "btn primary", type: "submit" }, "Find plugins");
+    const form = h(
+      "form",
+      {
+        class: "search",
+        onsubmit: async (e) => {
+          e.preventDefault();
+          const url = input.value.trim();
+          if (!url) return;
+          find.disabled = true;
+          out.replaceChildren(spinner("Looking for plugins..."));
+          try {
+            const data = await post("/api/repo/preview", { url });
+            showFound(url, data);
+          } catch (err) {
+            out.replaceChildren(errBox(err.message));
+          }
+          find.disabled = false;
+        },
+      },
+      input,
+      find,
+    );
+
+    function showFound(url, data) {
+      const rows = [];
+      const boxes = [];
+      for (const p of data.plugins) {
+        const cb = h("input", { type: "checkbox" });
+        cb.disabled = p.installed || p.disabled;
+        cb.checked = !cb.disabled;
+        boxes.push([p.value, cb]);
+        rows.push(
+          h(
+            "label",
+            { class: "ep", style: "cursor:pointer" },
+            h(
+              "span",
+              { style: "display:flex;align-items:center;gap:10px" },
+              cb,
+              p.icon ? imgFix(h("img", { src: p.icon, alt: "", width: 28, height: 28, style: "border-radius:7px" })) : null,
+              h("span", {}, p.display_name + (p.version ? " v" + p.version : "")),
+            ),
+            h("span", { class: "note", style: "margin:0" }, p.installed ? "Already installed" : p.disabled ? "Disabled" : ""),
+          ),
+        );
+      }
+      const install = h(
+        "button",
+        {
+          class: "btn primary",
+          onclick: async () => {
+            const values = boxes.filter(([, cb]) => cb.checked).map(([v]) => v);
+            if (!values.length) return toast("Select at least one plugin");
+            install.disabled = true;
+            out.replaceChildren(spinner("Installing..."));
+            try {
+              const r = await post("/api/repo/install", { url, values });
+              out.replaceChildren(
+                ...r.results.map((x) => h("div", { class: x.ok ? "note" : "err" }, (x.ok ? "OK - " : "Failed - ") + x.value + ": " + x.message)),
+                h("div", { class: "row-btns" }, h("button", { class: "btn primary", onclick: () => { closeModal(); providers = []; route(); } }, "Done")),
+              );
+            } catch (err) {
+              out.replaceChildren(errBox(err.message));
+            }
+          },
+        },
+        "Install selected",
+      );
+      out.replaceChildren(
+        h("p", { class: "note" }, data.plugins.length + " plugin(s) found:"),
+        h("div", { class: "eps" }, rows),
+        h("div", { class: "row-btns", style: "margin-top:12px" }, install),
+      );
+    }
+
+    openModal(
+      h(
+        "div",
+        {},
+        h("div", { class: "head" }, h("h3", {}, "Add plugins"), h("button", { class: "btn small", onclick: closeModal }, "Close")),
+        h("p", { class: "note" }, "Paste a plugin repo. A GitHub username alone means username/vega-providers."),
+        form,
+        h(
+          "div",
+          { class: "err", style: "background:rgba(255,190,60,.08);border-color:rgba(255,190,60,.4);color:#ffd27a" },
+          "Plugins are code that runs on this computer. Only add repos you trust.",
+        ),
+        out,
+      ),
+    );
+    input.focus();
+  }
+
+  async function removePlugin(p) {
+    if (!confirm("Remove " + p.display_name + "?")) return;
+    try {
+      await post("/api/repo/remove", { value: p.value });
+      toast("Removed " + p.display_name);
+      providers = [];
+      route();
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+  document.getElementById("addBtn").addEventListener("click", openAddPlugin);
 
   /* ---------- router ---------- */
   function route() {
