@@ -1,0 +1,47 @@
+[
+  {
+    "display_name": "NASA Video Archive",
+    "value": "nasa",
+    "version": "1.0",
+    "icon": "https://cdn.jsdelivr.net/gh/anikhasanjihad22/Rash-Plugin@main/assets/nasa.png",
+    "type": "global",
+    "disabled": false,
+    "hasSettings": true
+  },
+  {
+    "display_name": "Jellyfin / Emby",
+    "value": "jellyfin",
+    "version": "1.0",
+    "icon": "https://cdn.jsdelivr.net/gh/anikhasanjihad22/Rash-Plugin@main/assets/jellyfin.png",
+    "type": "global",
+    "disabled": false,
+    "hasSettings": true
+  },
+  {
+    "display_name": "Plex Media Server",
+    "value": "plex",
+    "version": "1.0",
+    "icon": "https://cdn.jsdelivr.net/gh/anikhasanjihad22/Rash-Plugin@main/assets/plex.png",
+    "type": "global",
+    "disabled": false,
+    "hasSettings": true
+  },
+  {
+    "display_name": "WebDAV / Local Share",
+    "value": "webdav",
+    "version": "1.0",
+    "icon": "https://cdn.jsdelivr.net/gh/anikhasanjihad22/Rash-Plugin@main/assets/webdav.png",
+    "type": "global",
+    "disabled": false,
+    "hasSettings": true
+  },
+  {
+    "display_name": "Internet Archive (Classic Movies)",
+    "value": "archive",
+    "version": "1.0",
+    "icon": "https://cdn.jsdelivr.net/gh/anikhasanjihad22/Rash-Plugin@main/assets/archive.png",
+    "type": "global",
+    "disabled": false,
+    "hasSettings": true
+  }
+]
