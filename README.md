@@ -62,7 +62,7 @@ its own address automatically. Change that prefix if you move the repo.
 
 ---
 
-## Plugin format reference (from the Vega providers template)
+## Plugin format
 
 Each plugin lives in `providers/<name>/`:
 
